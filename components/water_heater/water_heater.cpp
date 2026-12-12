@@ -288,7 +288,10 @@ static void fire_actuator_one(const char *ieee_s, bool on)
     if (!ieee) return;
     const zigate_device_t *d = zigate_devices_find_by_ieee(ieee);
     if (!d) return;
-    zigate_send_onoff(d->short_addr, d->endpoint ? d->endpoint : 1, on ? 1 : 0);
+    // Endpoint qui porte reellement 0x0006 (appareils multi-endpoints :
+    // Aqara T2, Ztriac... #56/#72), comme le thermostat ; l'endpoint
+    // principal peut etre un autre cluster (ex. 0x000C sur l'ep 21 du T2).
+    zigate_send_onoff(d->short_addr, zigate_device_cluster_ep(d, 0x0006), on ? 1 : 0);
 }
 
 static void send_actuator(wh_t *t, bool on)
