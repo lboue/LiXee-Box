@@ -2017,10 +2017,48 @@ static void reopen_window_if_unpaired(chip::System::Layer *, void *)
              err.Format());
 }
 
+// Verrou de la pile tenu. Sans place, l'appairage passerait PASE, les
+// certificats et CASE puis echouerait sur CommissioningComplete (FAILURE
+// generique, numero de fabric consomme) : refus des l'ouverture (#149).
+static bool room_for_fabric_locked(void)
+{
+    int n = (int)chip::Server::GetInstance().GetFabricTable().FabricCount();
+    if (n == 0) return true;
+    if (n >= CHIP_CONFIG_MAX_FABRICS) return false;
+    nvs_stats_t st = {};
+    if (nvs_get_stats("nvs", &st) != ESP_OK) return true;   // inconnu : ne pas bloquer
+    return st.available_entries >= MATTER_FABRIC_NEED_ENTRIES;
+}
+
+bool matter_bridge_room_for_fabric(void)
+{
+    if (!s_matter_started) return false;
+    bool held;
+    if (!stack_lock(&held)) return false;
+    bool room = room_for_fabric_locked();
+    stack_unlock(held);
+    return room;
+}
+
+// Fenetre ouverte par un controleur deja associe (partage depuis Apple
+// Maison, Home Assistant...) : refermee sans place pour un controleur de plus.
+static void close_window_if_no_room(chip::System::Layer *, void *)
+{
+    chip::CommissioningWindowManager &cwm = chip::Server::GetInstance().GetCommissioningWindowManager();
+    if (!cwm.IsCommissioningWindowOpen() || room_for_fabric_locked()) return;
+    cwm.CloseCommissioningWindow();
+    ESP_LOGW(TAG, "Fenetre d'appairage refermee : plus de place pour un controleur "
+                  "(retirer un controleur dans Passerelle > Matter)");
+}
+
 // Appele dans la tache CHIP, verrou de la pile tenu
 static void matter_app_event_cb(const ChipDeviceEvent *event, intptr_t)
 {
     switch (event->Type) {
+    case chip::DeviceLayer::DeviceEventType::kCommissioningWindowOpened:
+        chip::DeviceLayer::SystemLayer().StartTimer(chip::System::Clock::Milliseconds32(100),
+                                                    close_window_if_no_room, nullptr);
+        break;
     case chip::DeviceLayer::DeviceEventType::kCommissioningWindowClosed:
     case chip::DeviceLayer::DeviceEventType::kFabricRemoved:
         // Differe : laisser la pile terminer la fermeture ou la suppression
@@ -2691,10 +2729,16 @@ esp_err_t matter_bridge_open_commissioning_window(uint16_t seconds)
     if (!stack_lock(&held)) return ESP_ERR_TIMEOUT;
     chip::CommissioningWindowManager &cwm = chip::Server::GetInstance().GetCommissioningWindowManager();
     CHIP_ERROR err = CHIP_NO_ERROR;
+    bool no_room = false;
     if (!cwm.IsCommissioningWindowOpen()) {
-        err = cwm.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(seconds));
+        no_room = !room_for_fabric_locked();
+        if (!no_room) err = cwm.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(seconds));
     }
     stack_unlock(held);
+    if (no_room) {
+        ESP_LOGW(TAG, "Fenetre d'appairage refusee : plus de place pour un controleur");
+        return ESP_ERR_NO_MEM;
+    }
     ESP_LOGI(TAG, "Fenetre d'appairage ouverte %u s (%" CHIP_ERROR_FORMAT ")", seconds, err.Format());
     return err == CHIP_NO_ERROR ? ESP_OK : ESP_FAIL;
 }

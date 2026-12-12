@@ -659,6 +659,11 @@ static esp_err_t api_matter_open_window_handler(httpd_req_t *req)
     }
     esp_err_t e = matter_bridge_open_commissioning_window((uint16_t)(secs > 0 && secs < 65536 ? secs : 900));
     httpd_resp_set_type(req, "application/json");
+    if (e == ESP_ERR_NO_MEM) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"Plus de place pour un contr\u00f4leur de plus : "
+                                       "retirez-en un dans Contr\u00f4leurs associ\u00e9s avant d'en ajouter un.\"}");
+    }
     if (e != ESP_OK) {
         httpd_resp_set_status(req, e == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error");
         return httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"Ouverture impossible (Matter non d\u00e9marr\u00e9 ?)\"}");
@@ -671,10 +676,9 @@ static esp_err_t api_matter_open_window_handler(httpd_req_t *req)
 // POST /api/matter/fabrics/remove {"index":2} - retire un controleur
 // ============================================================================
 
-// Entrees NVS d'un nouveau controleur : ~77 mesurees par lboue (#149) pour un
-// fabric complet avec ses droits, reprises de session et abonnements ; un
-// fabric juste appaire en occupe moins (41 sur la Pro).
-#define MATTER_FABRIC_NEED_ENTRIES 77
+// Entrees NVS d'un nouveau controleur (MATTER_FABRIC_NEED_ENTRIES) : ~77
+// mesurees par lboue (#149) pour un fabric complet avec ses droits, reprises
+// de session et abonnements ; un fabric juste appaire en occupe moins (41).
 
 static esp_err_t api_matter_fabrics_handler(httpd_req_t *req)
 {
@@ -724,7 +728,7 @@ static esp_err_t api_matter_fabrics_handler(httpd_req_t *req)
     nvs_stats_t st = {};
     if (nvs_get_stats("nvs", &st) == ESP_OK) cJSON_AddNumberToObject(root, "nvsAvailable", st.available_entries);
     cJSON_AddNumberToObject(root, "neededEntries", MATTER_FABRIC_NEED_ENTRIES);
-    cJSON_AddBoolToObject(root, "room", n >= 0 && n < max && st.available_entries >= MATTER_FABRIC_NEED_ENTRIES);
+    cJSON_AddBoolToObject(root, "room", n >= 0 && matter_bridge_room_for_fabric());
     free(fl);
     free(cks);
 

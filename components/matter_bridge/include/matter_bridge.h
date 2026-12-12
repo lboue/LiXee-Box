@@ -365,10 +365,21 @@ int matter_bridge_max_fabrics(void);
  */
 esp_err_t matter_bridge_remove_fabric(uint8_t index);
 
+/** Entrees NVS libres a prevoir pour un controleur de plus (~77, mesure #149). */
+#define MATTER_FABRIC_NEED_ENTRIES 77
+
+/**
+ * Place pour un controleur de plus : nombre maximal non atteint et assez
+ * d'entrees NVS libres. Toujours vrai sans controleur associe : le premier
+ * appairage n'est jamais bloque.
+ */
+bool matter_bridge_room_for_fabric(void);
+
 /**
  * Ouvre la fenetre d'appairage (methode de base, code habituel du pont) pour
  * `seconds` secondes : ajout d'un second controleur (Apple Maison, Google...)
- * sans passer par le partage du premier.
+ * sans passer par le partage du premier. ESP_ERR_NO_MEM sans place pour un
+ * controleur de plus (#149) : l'appairage echouerait a la toute fin.
  */
 esp_err_t matter_bridge_open_commissioning_window(uint16_t seconds);
 
