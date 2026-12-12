@@ -77,8 +77,33 @@ static bool j_num(const cJSON *j, const char *k, double *out)
     const cJSON *it = cJSON_GetObjectItem(j, k);
     if (cJSON_IsNumber(it)) { *out = it->valuedouble; return true; }
     if (cJSON_IsBool(it)) { *out = cJSON_IsTrue(it) ? 1 : 0; return true; }
-    if (cJSON_IsString(it) && it->valuestring[0]) { *out = strtod(it->valuestring, NULL); return true; }
+    if (cJSON_IsString(it) && it->valuestring[0]) {
+        // Nombre decimal complet uniquement : "new", "12abc", "0x1" refuses
+        // (meme regle que le thermostat, #98)
+        const char *str = it->valuestring;
+        if (strspn(str, "0123456789+-.eE ") != strlen(str)) return false;
+        char *end = NULL;
+        double d = strtod(str, &end);
+        while (end && *end == ' ') end++;
+        if (!end || end == str || *end) return false;
+        *out = d;
+        return true;
+    }
     return false;
+}
+
+/** Identifiant de zone : absent ou "new" -> nouvelle zone (-1), sinon entier >= 0 exige. */
+static bool zone_id(const cJSON *j, int *out)
+{
+    const cJSON *it = cJSON_GetObjectItem(j, "id");
+    if (!it || cJSON_IsNull(it) || (cJSON_IsString(it) && (!it->valuestring[0] || !strcmp(it->valuestring, "new")))) {
+        *out = -1;
+        return true;
+    }
+    double d;
+    if (cJSON_IsBool(it) || !j_num(j, "id", &d) || d < 0 || d != (double)(int)d) return false;
+    *out = (int)d;
+    return true;
 }
 
 static bool j_bool_default(const cJSON *j, const char *k, bool def)
@@ -106,11 +131,14 @@ static esp_err_t wh_post(httpd_req_t *req)
     cJSON *j = read_body(req);
     if (!j) return ESP_OK;
     esp_err_t ret;
-    double id = -1, v = 0;
-    bool has_id = j_num(j, "id", &id);           // "new" : non numerique -> nouvelle zone
+    int id = -1;
+    double v = 0;
+    bool has_id = zone_id(j, &id);               // "new" ou absent : -1 (nouvelle zone)
     if (!strcmp(r, "save")) {
-        int n = water_heater_save_zone(has_id ? (int)id : -1, j);
-        if (n < 0) {
+        int n = has_id ? water_heater_save_zone(id, j) : -2;
+        if (n == -2) {
+            ret = send_status(req, "400 Bad Request", "Identifiant de chauffe-eau invalide");
+        } else if (n < 0) {
             ret = send_status(req, "400 Bad Request", "Nombre maximal de chauffe-eau atteint");
         } else {
             char buf[64];
@@ -122,25 +150,25 @@ static esp_err_t wh_post(httpd_req_t *req)
         return ret;
     }
     bool ok = false;
-    if (!has_id) {
+    if (!has_id || id < 0) {
         ok = false;
     } else if (!strcmp(r, "setpoint")) {
-        ok = j_num(j, "value", &v) && water_heater_set_setpoint((int)id, (float)v);
+        ok = j_num(j, "value", &v) && water_heater_set_setpoint(id, (float)v);
     } else if (!strcmp(r, "mode")) {
-        ok = j_num(j, "mode", &v) && water_heater_set_mode((int)id, (int)v);
+        ok = j_num(j, "mode", &v) && water_heater_set_mode(id, (int)v);
     } else if (!strcmp(r, "toggle")) {
-        ok = water_heater_toggle((int)id);
+        ok = water_heater_toggle(id);
     } else if (!strcmp(r, "boost")) {
         double dur = 0, temp = 0;
         bool has_dur = j_num(j, "durationSec", &dur);
         bool has_temp = j_num(j, "tempC", &temp);
-        ok = has_dur && dur > 0 && water_heater_boost((int)id, (uint32_t)dur,
+        ok = has_dur && dur > 0 && water_heater_boost(id, (uint32_t)dur,
                  j_bool_default(j, "oneShot", false), j_bool_default(j, "emergency", false),
                  has_temp, (float)temp);
     } else if (!strcmp(r, "cancelboost")) {
-        ok = water_heater_cancel_boost((int)id);
+        ok = water_heater_cancel_boost(id);
     } else if (!strcmp(r, "delete")) {
-        ok = water_heater_delete((int)id);
+        ok = water_heater_delete(id);
     } else {
         cJSON_Delete(j);
         return send_status(req, "404 Not Found", "Route inconnue");
